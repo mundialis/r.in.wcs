@@ -17,4 +17,5 @@ pip install grass-gis-helpers
 ## AUTHOR
 
 Anika Weinmann, [mundialis GmbH & Co. KG](https://www.mundialis.de/),
+Kim Kaiser, [mundialis GmbH & Co. KG](https://www.mundialis.de/),
 Germany

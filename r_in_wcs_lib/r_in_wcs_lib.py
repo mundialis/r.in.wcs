@@ -28,63 +28,187 @@ from requests.auth import HTTPBasicAuth
 from requests.exceptions import RequestException, HTTPError
 
 from bs4 import BeautifulSoup
+from pyproj import CRS
 
 import grass.script as grass
 
 
 def set_url(
     wcs_url,
-    coverageid=None,
-    out=None,
+    coverage=None,
     version="2.0.1",
-    axis="N E",
+    EPSGCODE=None,
+    axis_label=None,
+    output=None,
     sortby_attr=None,
     sortby_order="D",
 ):
-    """Function to set the url for service"""
-    # WCS - GetCapabilities
-    if coverageid is None or coverageid == "":
-        url = f"{wcs_url}service=WCS&version={version}&request=GetCapabilities"
-        grass.debug(url)
-        msg = f"GetCapabilities of {url}"
-    # WCS - DescribeCoverage
-    elif out is None:
-        url = (
-            f"{wcs_url}service=WCS&version={version}&request=DescribeCoverage&"
-            f"CoverageId={coverageid}"
-        )
-        grass.debug(url)
-        msg = f"DescribeCoverage of {url}"
-    else:
-        if axis == "E N":
+    """Function to set the url for service.
+    
+    Args:
+        wcs_url (str): base of url for request
+        coverage (str): Name of WCS layer (coverageid, layer, identifier...)
+        version (str): Version of WCS protocol
+        EPSGCODE (str): CRS from current region
+
+    Returns:
+        url (str): WCS url with request
+    
+    """
+
+    # WCS version 1.0.0
+    if version == "1.0.0":
+
+        # WCS - GetCapabilities
+        if coverage is None or coverage == "":
+            url = f"{wcs_url}service=WCS&version={version}&request=GetCapabilities"
+            grass.debug(url)
+            msg = f"GetCapabilities of {url}"
+
+        # WCS - DescribeCoverage
+        elif output is None:
+            url = (
+                f"{wcs_url}service=WCS&version={version}&request=DescribeCoverage&"
+                f"Coverage={coverage}"
+            )
+            grass.debug(url)
+            msg = f"DescribeCoverage of {url}"
+
+        # WCS - GetCoverage
+        else:
+            # BBOX Reihenfolge bei 1.0.0 immer X/Y, unabhängig von CRS
             reg = grass.region()
             reg_ns = [float(reg["n"]), float(reg["s"])]
             reg_ew = [float(reg["e"]), float(reg["w"])]
-            subset = (
-                f"&subset=N({min(reg_ns)},{max(reg_ns)})"
-                f"&subset=E({min(reg_ew)},{max(reg_ew)})"
+            bbox = (f"{min(reg_ew)},{min(reg_ns)},{max(reg_ew)},{max(reg_ns)}")
+            # width/height
+            ns_res = reg["nsres"]
+            ew_res = reg["ewres"]
+            url = (
+                f"{wcs_url}service=WCS&version={version}&request=GetCoverage&"
+                f"Coverage={coverage}&Crs=EPSG:{EPSGCODE}&BBox={bbox}&"
+                f"Width={ew_res}&Height={ns_res}&format=image/tiff"
             )
-        elif axis == "Lat Long":
-            reg = grass.parse_command("g.region", flags="bg", quiet=True)
-            reg_ns = [float(reg["ll_n"]), float(reg["ll_s"])]
-            reg_ew = [float(reg["ll_e"]), float(reg["ll_w"])]
-            subset = (
-                f"&subset=Lat({min(reg_ns)},{max(reg_ns)})"
-                f"&subset=Long({min(reg_ew)},{max(reg_ew)})"
-            )
-        else:
-            grass.fatal(_("Subset not yet supported."))
+            if sortby_attr:
+                url += f"&sortBy={sortby_attr} {sortby_order}".replace(" ", "%20")
+            grass.debug(url)
+            msg = None
 
-        url = (
-            f"{wcs_url}service=WCS&version={version}&request=GetCoverage&"
-            f"CoverageId={coverageid}&format=image/tiff{subset}"
-        )
-        # see also:
-        # https://docs.geoserver.org/main/en/user/services/wcs/vendor.html#sortby
-        if sortby_attr:
-            url += f"&sortBy={sortby_attr} {sortby_order}".replace(" ", "%20")
-        grass.debug(url)
-        msg = None
+    # WCS version 1.1.0, 1.1.1, 1.1.2
+    elif version.startswith("1.1"):
+
+        # WCS - GetCapabilities
+        if coverage is None or coverage == "":
+            url = f"{wcs_url}service=WCS&version={version}&request=GetCapabilities"      
+            grass.debug(url)
+            msg = f"GetCapabilities of {url}"
+
+        # WCS - DescribeCoverage
+        elif output is None:
+            url = (
+                f"{wcs_url}service=WCS&version={version}&request=DescribeCoverage&"
+                f"Identifier={coverage}"
+            )
+            grass.debug(url)
+            msg = f"DescribeCoverage of {url}"
+
+        # WCS - GetCoverage
+        else:
+            # BoundingBox Reihenfolge von CRS abhängig
+            axis_order = [
+                axis.abbrev
+                for axis in CRS.from_user_input(EPSGCODE).axis_info
+            ]
+            # XY
+            reg = grass.region()
+            reg_ns = [float(reg["n"]), float(reg["s"])]
+            reg_ew = [float(reg["e"]), float(reg["w"])]
+
+            # Lon Lat
+            ll_reg = grass.parse_command("g.region", flags="bg", quiet=True)
+            ll_reg_ns = [float(ll_reg["ll_n"]), float(ll_reg["ll_s"])]
+            ll_reg_ew = [float(ll_reg["ll_e"]), float(ll_reg["ll_w"])]
+
+            if axis_order in ("E N", "X Y"):
+                bbox = (
+                    f"{min(reg_ew)},{min(reg_ns)},{max(reg_ew)},{max(reg_ns)}"
+                )
+
+            elif axis_order in ("N E", "Y X"):
+                bbox = (
+                    f"{min(reg_ns)},{min(reg_ew)},{max(reg_ns)},{max(reg_ew)}"
+                )
+
+            elif axis_order == "Lat Long":
+                bbox = (
+                    f"{min(ll_reg_ns)},{min(ll_reg_ew)},"
+                    f"{max(ll_reg_ns)},{max(ll_reg_ew)}"
+                )
+
+            elif axis_order == "Long Lat":
+                bbox = (
+                    f"{min(ll_reg_ew)},{min(ll_reg_ns)},"
+                    f"{max(ll_reg_ew)},{max(ll_reg_ns)}"
+                )
+            url = (
+                f"{wcs_url}service=WCS&version={version}&request=GetCoverage&"
+                f"Identifier={coverage}&BoundingBox={bbox},"
+                f"urn:ogc:def:crs:EPSG::{EPSGCODE}&format=image/tiff"
+            )
+            if sortby_attr:
+                url += (
+                    f"&sortBy={sortby_attr} {sortby_order}".replace(" ", "%20")
+                )
+            grass.debug(url)
+            msg = None
+
+    # WCS version 2.0.1
+    elif version.startswith("2.0"):
+
+        # WCS - GetCapabilities
+        if coverage is None or coverage == "":
+            url = f"{wcs_url}service=WCS&version={version}&request=GetCapabilities"     
+            grass.debug(url)
+            msg = f"GetCapabilities of {url}"
+
+        # WCS - DescribeCoverage
+        elif output is None:
+            url = (
+                f"{wcs_url}service=WCS&version={version}&request=DescribeCoverage&"
+                f"CoverageId={coverage}"
+            )
+            grass.debug(url)
+            msg = f"DescribeCoverage of {url}"
+
+        # WCS - GetCoverage
+        else:
+            # Reihenfolge von subset abhängig, Subset wird aus xml ausgelesen
+            if axis_label == "E N":
+                reg = grass.region()
+                reg_ns = [float(reg["n"]), float(reg["s"])]
+                reg_ew = [float(reg["e"]), float(reg["w"])]
+                subset = (
+                    f"&subset=N({min(reg_ns)},{max(reg_ns)})"
+                    f"&subset=E({min(reg_ew)},{max(reg_ew)})"
+                )
+            elif axis_label == "Lat Long":
+                reg = grass.parse_command("g.region", flags="bg", quiet=True)
+                reg_ns = [float(reg["ll_n"]), float(reg["ll_s"])]
+                reg_ew = [float(reg["ll_e"]), float(reg["ll_w"])]
+                subset = (
+                    f"&subset=Lat({min(reg_ns)},{max(reg_ns)})"
+                    f"&subset=Long({min(reg_ew)},{max(reg_ew)})"
+                )
+            else:
+                grass.fatal(_("Subset not yet supported."))
+            url = (
+                f"{wcs_url}service=WCS&version={version}&request=GetCoverage&"
+                f"CoverageId={coverage}{subset}&format=image/tiff"
+            )
+            if sortby_attr:
+                url += f"&sortBy={sortby_attr} {sortby_order}".replace(" ", "%20")
+            grass.debug(url)
+            msg = None
     return url, msg
 
 

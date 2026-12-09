@@ -1,32 +1,25 @@
 #!/usr/bin/env python3
-#
-############################################################################
-#
-# MODULE:      r.in.wcs
-# AUTHOR(S):   Anika Weinmann
-#
-# PURPOSE:     Imports GetCoverage from a WCS server via requests
-# COPYRIGHT:   (C) 2023 by Anika Weinmann, mundialis GmbH & Co. KG and the
-#              GRASS Development Team
-#
-#  This program is free software; you can redistribute it and/or modify
-#  it under the terms of the GNU General Public License as published by
-#  the Free Software Foundation; either version 2 of the License, or
-#  (at your option) any later version.
-#
-#  This program is distributed in the hope that it will be useful,
-#  but WITHOUT ANY WARRANTY; without even the implied warranty of
-#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-#  GNU General Public License for more details.
-#
-#############################################################################
+"""Imports GetCoverage from a WCS server via requests.
+
+SPDX-License-Identifier: GPL-3.0-or-later.
+
+SPDX-FileCopyrightText: (c) 2023-2026 by mundialis GmbH & Co. KG and the
+                        GRASS Development Team.
+"""
+
+__license__ = "GPL-3.0-or-later"
+__author__ = "Anika Weinmann, Kim Kaiser"
+__copyright__ = (
+    "Copyright 2026 mundialis GmbH & Co. KG and the GRASS Development Team."
+)
+__maintainer__ = "mundialis GmbH & Co. KG"
 
 # %module
 # % description: Imports GetCoverage from a WCS server via requests.
 # % keyword: raster
 # % keyword: import
 # % keyword: OGC web services
-# % keyword: OCC WCS
+# % keyword: OGC WCS
 # %end
 
 # %option
@@ -41,10 +34,21 @@
 # %end
 
 # %option
-# % key: coverageid
+# % key: coverage
 # % type: string
-# % description: Coverage
 # % required: no
+# % label: Coverage
+# % description: Name of WCS layer (coverageid, layer, identifier...)
+# %end
+
+# %option
+# % key: version
+# % type: string
+# % required: yes
+# % multiple: no
+# % answer: 2.0.1
+# % label: WCS version
+# % description: Version of WCS protocol, e.g. 1.0.0, 2.0.1, ... (default=2.0.1)
 # %end
 
 # %option
@@ -52,7 +56,7 @@
 # % type: string
 # % required: no
 # % multiple: no
-# % label: Username or file with username or environment variable name with username
+# % description: Username, file with username or environment variable name with username
 # %end
 
 # %option
@@ -60,7 +64,7 @@
 # % type: string
 # % required: no
 # % multiple: no
-# % label: Password or file with password or environment variable name with password
+# % description: Password, file with password or environment variable name with password
 # %end
 
 # %option
@@ -116,14 +120,14 @@
 
 # %flag
 # % key: l
-# % description: List CoverageIds of DescribeCoverage
+# % description: List available Coverages of DescribeCoverage
 # %end
 
 # %rules
 # % exclusive: output,-c,-d,-l
 # % required: output,-c,-d,-l
 # % collective: username,password
-# % requires: coverageid,-d,output,-l
+# % requires: coverage,-d,output,-l
 # %end
 
 # %rules
@@ -141,7 +145,7 @@ from grass.script.utils import try_rmdir
 
 try:
     from grass_gis_helpers.general import set_nprocs
-    from grass_gis_helpers.cleanup import rm_vects
+    from grass_gis_helpers.cleanup import general_cleanup
     from grass_gis_helpers.tiling import create_grid
     from grass_gis_helpers.parallel import (
         patching_raster_results,
@@ -155,78 +159,101 @@ except ImportError:
         )
     )
 
+# import module library
+path = get_lib_path(modname="r.in.wcs.m", libname="r_in_wcs_lib")
+if path is None:
+    grass.fatal("Unable to find the r.in.wcs library directory.")
+sys.path.append(path)
+try:
+    # pylint: disable=import-outside-toplevel,no-name-in-module
+    from r_in_wcs_lib import (
+        set_url,
+        get_xml_data,
+    )
+except Exception as imp_err:
+    grass.fatal(f"r_in_wcs_lib could not be imported: {imp_err}")
+   
 # initialize global vars
 LOCATION_PATH = None
 MAPSET_NAMES = []
 NPROCS = None
-RM_VECTORS = []
+ID = grass.tempname(12)
+ORIG_REGION = f"original_region_{ID}"
 
+RM_VECTORS = []
+rm_dirs = []
 
 def cleanup():
     """Cleanup function"""
-    rm_vects(RM_VECTORS)
-    # Delete temp_mapsets
-    for new_mapset in MAPSET_NAMES:
-        try_rmdir(os.path.join(LOCATION_PATH, new_mapset))
-
+    general_cleanup(
+        orig_region=ORIG_REGION,
+        rm_vectors=RM_VECTORS,
+        rm_dirs=rm_dirs,
+    )
 
 def main():
     """Main function of r.in.wcs"""
     global MAPSET_NAMES, LOCATION_PATH, NPROCS
 
-    path = get_lib_path(modname="r.in.wcs", libname="r_in_wcs_lib")
-    if path is None:
-        grass.fatal("Unable to find the r.in.wcs library directory.")
-    sys.path.append(path)
-    try:
-        # pylint: disable=import-outside-toplevel,no-name-in-module
-        from r_in_wcs_lib import (
-            set_url,
-            get_xml_data,
-        )
-    except ImportError:
-        grass.fatal("analyse_trees_lib missing.")
-
     wcs_url = options["url"]
-    coverageid = options["coverageid"]
+    coverage = options["coverage"]
+    version = options["version"]
     NPROCS = set_nprocs(options["nprocs"])
 
-    url, msg = set_url(wcs_url, coverageid)
+    # save original region
+    grass.run_command("g.region", save=ORIG_REGION, quiet=True)
+    
+    # set request url for  GetCapabilities and DescribeCoverage
+    url, msg = set_url(wcs_url, coverage, version)
     pretty_xml = get_xml_data(url, options["username"], options["password"])
+    parsedresp = xmltodict.parse(pretty_xml)
     if flags["c"] or flags["d"]:
         print(f"{msg}:\n{pretty_xml}")
-    elif flags["l"]:
-        parsedresp = xmltodict.parse(pretty_xml)
-        coverage_ids = [
-            cov["wcs:CoverageId"]
-            for cov in parsedresp["wcs:Capabilities"]["wcs:Contents"][
-                "wcs:CoverageSummary"
-            ]
-        ]
-        print("\n".join(coverage_ids))
-    elif options["output"]:
-        # get subset type: NE or LatLong
-        parsedresp = xmltodict.parse(pretty_xml)
-        axis_label = parsedresp["wcs:CoverageDescriptions"][
-            "wcs:CoverageDescription"
-        ]["gml:boundedBy"]["gml:Envelope"]["@axisLabels"]
 
+    # get list of Coverages
+    elif flags["l"]: 
+        if version == "1.0.0":
+            coverages = [
+                cov ["label"]
+                for cov in parsedresp["WCS_Capabilities"]["ContentMetadata"]["CoverageOfferingBrief"]
+            ]
+        elif version.startswith("1.1"):
+            coverages = [
+                cov["Identifier"]
+                for cov in parsedresp["Capabilities"]["Contents"]["CoverageSummary"]
+            ]
+        elif version.startswith("2.0"):
+            coverages = [
+                cov["wcs:CoverageId"]
+                for cov in parsedresp["wcs:Capabilities"]["wcs:Contents"]["wcs:CoverageSummary"]
+            ] 
+        print("\n".join(coverages))
+
+    # GetCoverage via r.in.wcs.worker
+    elif options["output"]:
         module_kwargs = {
             "url": wcs_url,
             "output": options["output"],
-            "coverageid": coverageid,
-            "subset_type": axis_label,
+            "coverage": coverage,
+            "version": version,
             "username": options["username"],
             "password": options["password"],
             "num_retry": options["num_retry"],
+            "orig_region": ORIG_REGION,
         }
         if options["sort_attr"]:
             module_kwargs["sort_attr"] = options["sort_attr"]
             if options["sort_order"]:
                 module_kwargs["sort_order"] = options["sort_order"]
+        if version == "2.0.1":
+            module_kwargs["axis_label"] = parsedresp[
+                "wcs:CoverageDescriptions"
+            ]["wcs:CoverageDescription"]["gml:boundedBy"]["gml:Envelope"][
+            "@axisLabels"
+            ]
+
         # create tiles
-        tmp_id = grass.tempname(12)
-        tiles_list = create_grid(options["tile_size"], "wcs_grid", tmp_id)
+        tiles_list = create_grid(options["tile_size"], "wcs_grid", ID)
         RM_VECTORS.extend(tiles_list)
 
         # run worker module parallel
@@ -235,12 +262,13 @@ def main():
             module_kwargs,
             tiles_list,
             NPROCS,
-            tmp_id,
+            ID,
             # parallel=False,
         )
         if len(MAPSET_NAMES) != len(tiles_list):
             return 1
         patching_raster_results(MAPSET_NAMES, options["output"])
+        rm_dirs.append(os.path.join(MAPSET_NAMES, LOCATION_PATH))
         grass.message(_(f"Ouput raster map {options['output']} created."))
 
 

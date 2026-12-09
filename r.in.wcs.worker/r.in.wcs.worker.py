@@ -1,33 +1,25 @@
 #!/usr/bin/env python3
-#
-############################################################################
-#
-# MODULE:      r.in.wcs.worker
-# AUTHOR(S):   Anika Weinmann, Lina Krisztian
-#
-# PURPOSE:     Worker addon of r.in.wcs which imports GetCoverage from a WCS
-#              server via requests
-# COPYRIGHT:   (C) 2023-2024 by Anika Weinmann, mundialis GmbH & Co. KG and the
-#              GRASS Development Team
-#
-#  This program is free software; you can redistribute it and/or modify
-#  it under the terms of the GNU General Public License as published by
-#  the Free Software Foundation; either version 2 of the License, or
-#  (at your option) any later version.
-#
-#  This program is distributed in the hope that it will be useful,
-#  but WITHOUT ANY WARRANTY; without even the implied warranty of
-#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-#  GNU General Public License for more details.
-#
-#############################################################################
+"""Worker addon of r.in.wcs which imports GetCoverage from a WCS server via requests.
+
+SPDX-License-Identifier: GPL-3.0-or-later.
+
+SPDX-FileCopyrightText: (c) 2023-2026 by mundialis GmbH & Co. KG and the
+                        GRASS Development Team.
+"""
+
+__license__ = "GPL-3.0-or-later"
+__author__ = "Anika Weinmann, Lina Krisztian, Kim Kaiser"
+__copyright__ = (
+    "Copyright 2026 mundialis GmbH & Co. KG and the GRASS Development Team."
+)
+__maintainer__ = "mundialis GmbH & Co. KG"
 
 # %module
 # % description: Worker addon of r.in.wcs which imports GetCoverage from a WCS server via requests.
 # % keyword: raster
 # % keyword: import
 # % keyword: OGC web services
-# % keyword: OCC WCS
+# % keyword: OGC WCS
 # %end
 
 # %option
@@ -40,15 +32,22 @@
 # %option G_OPT_V_OUTPUT
 # %end
 
-# %option G_OPT_V_INPUT
-# % key: area
+# %option
+# % key: coverage
+# % type: string
+# % required: yes
+# % label: Coverage
+# % description: Name of WCS layer (coverageid, layer, identifier...)
 # %end
 
 # %option
-# % key: coverageid
+# % key: version
 # % type: string
-# % description: Coverage
 # % required: yes
+# % multiple: no
+# % answer: 2.0.1
+# % label: WCS version
+# % description: Version of WCS protocol, e.g. 1.0.0, 2.0.1, ... (default=2.0.1)
 # %end
 
 # %option
@@ -56,7 +55,7 @@
 # % type: string
 # % required: no
 # % multiple: no
-# % label: Username or file with username or environment variable name with username
+# % description: Username, file with username or environment variable name with username
 # %end
 
 # %option
@@ -64,7 +63,7 @@
 # % type: string
 # % required: no
 # % multiple: no
-# % label: Password or file with password or environment variable name with password
+# % description: Password, file with password or environment variable name with password
 # %end
 
 # %option
@@ -76,7 +75,13 @@
 # %end
 
 # %option
-# % key: subset_type
+# % key: orig_region
+# % required: yes
+# % description: Original region
+# %end
+
+# %option
+# % key: axis_label
 # % type: string
 # % required: yes
 # % multiple: no
@@ -140,6 +145,20 @@ except ImportError:
         )
     )
 
+# import module library
+path = get_lib_path(modname="r.in.wcs.m", libname="r_in_wcs_lib")
+if path is None:
+    grass.fatal("Unable to find the r.in.wcs library directory.")
+sys.path.append(path)
+try:
+    # pylint: disable=import-outside-toplevel,no-name-in-module
+    from r_in_wcs_lib import (
+        set_url,
+        get_user_pw,
+    )
+except Exception as imp_err:
+    grass.fatal(f"r_in_wcs_lib could not be imported: {imp_err}")
+
 # initialize global vars
 RM_FILES = []
 
@@ -153,43 +172,37 @@ def cleanup():
 
 def main():  # noqa: PLR0912
     """Main function of r.in.wcs"""
-    path = get_lib_path(modname="r.in.wcs", libname="r_in_wcs_lib")
-    if path is None:
-        grass.fatal("Unable to find the r.in.wcs library directory.")
-    sys.path.append(path)
-    try:
-        # pylint: disable=import-outside-toplevel,no-name-in-module
-        from r_in_wcs_lib import (
-            set_url,
-            get_user_pw,
-        )
-    except ImportError:
-        grass.fatal("r_in_wcs_lib missing.")
 
-    res = grass.region()["nsres"]
+    wcs_url = options["url"]
+    coverage = options["coverage"]
+    version = options["version"]
+    orig_region = options["orig_region"]
+    num_retry_max = int(options["num_retry"])
+    new_mapset = options["new_mapset"]
+    EPSGCODE = int(grass.parse_command("g.proj",flags="g")["srid"].split(":")[1])
 
-    # switching mapset
+    # switch to new mapset for parallel processing
     new_mapset = options["new_mapset"]
     gisrc, newgisrc, old_mapset = switch_to_new_mapset(new_mapset)
 
-    wcs_url = options["url"]
-    coverageid = options["coverageid"]
-    area = f"{options['area']}@{old_mapset}"
-    num_retry_max = int(options["num_retry"])
-
-    # setting region to area
-    grass.run_command("g.region", vector=area, res=res)
-
+    # set region
+    grass.run_command("g.region", region=f"{orig_region}@{old_mapset}")
+    
+    # add sorting to request url
     kwargs = {}
     if options["sort_attr"]:
         kwargs["sortby_attr"] = options["sort_attr"]
         if options["sort_order"]:
             kwargs["sortby_order"] = options["sort_order"]
+    if version == "2.0.1":
+        kwargs["axis_label"] = options["axis_label"]
+
     url = set_url(
         wcs_url,
-        coverageid,
+        coverage,
+        version,
+        EPSGCODE,
         out=options["output"],
-        axis=options["subset_type"],
         **kwargs,
     )[0]
 
@@ -266,13 +279,13 @@ def main():  # noqa: PLR0912
 
     grass.run_command("r.import", input=tif, output=options["output"])
     grass.message(
-        _(f"WCS Coverage {coverageid} is impored as {options['output']}")
+        _(f"WCS Coverage {coverage} is imported as {options['output']}")
     )
     # set GISRC to original gisrc and delete newgisrc
     os.environ["GISRC"] = gisrc
     grass.try_remove(newgisrc)
     grass.message(
-        _(f"Calculation of r.in.wcs.worker for subset {options['area']} DONE")
+        _(f"Calculation of r.in.wcs.worker for subset {options['orig_region']} DONE")
     )
 
 

@@ -1,6 +1,6 @@
 MODULE_TOPDIR = ../../..
 
-PGM = r.in.wcs
+PGM = r.in.wcs.m
 
 include $(MODULE_TOPDIR)/include/Make/Other.make
 include $(MODULE_TOPDIR)/include/Make/Python.make
